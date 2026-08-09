@@ -13,6 +13,7 @@ Use `ads` for Apple Ads account work. It is agent-first: inspect state, produce 
 - Never mutate on the first pass. Run the same command without `--apply` and inspect the dry-run payload first.
 - Use `--apply` only when the requested change is explicit or the user approved the dry-run plan.
 - Use configured app context with `--app <slug>` when more than one app exists.
+- Use `ads context list --json` first to check which account context is active; switch with `ads context use <name>` or scope one command with `--context <name>`.
 - Do not increase budgets, pause campaigns, delete entities, or add broad-match keywords unless the user asked for that exact class of change.
 - If a typed command is missing, use `ads api`, still dry-run first for non-GET methods.
 
@@ -35,6 +36,28 @@ If credentials or app config are missing:
 ads config init --org-id <org> --client-id <client> --team-id <team> --key-id <key> --private-key <pem>
 ads config app add --app-id <adam-id> --name "<app name>" --countries US --currency USD --bid 1.50 --cpa-goal 5.00
 ```
+
+### Contexts
+
+Each account is a named context with its own credentials and apps. Inspect before acting:
+
+```bash
+ads context list --json          # which contexts exist and which is active
+ads context current --json       # active context name
+ads config show --json           # also reports active_context and the resolved context
+```
+
+Create and configure a new account context, then switch back:
+
+```bash
+ads context create work
+ads config init --org-id <org> --client-id <client> --team-id <team> --key-id <key> --private-key <pem>
+ads config app add --app-id <adam-id> --name "<app name>" --countries US --currency USD --bid 1.50 --cpa-goal 5.00
+ads context use default
+```
+
+`--context <name>` scopes one command to another context without switching the active context:
+`ads campaigns list --context work --json`. After any command, verify the active context before mutating with `ads context current --json`.
 
 ## Reporting Workflow
 

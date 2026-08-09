@@ -134,6 +134,29 @@ ads smoke --json
 ads campaigns list --json
 ```
 
+### Multiple contexts 🔀
+
+Manage several accounts side by side, like `doctl` contexts. Each context is an isolated credentials and app store. The `default` context maps to the config directory root, so existing setups keep working with no migration.
+
+```bash
+ads context list --json          # show all contexts and which is active
+ads context current --json       # print the active context name
+ads context create work          # create a context and make it active
+ads config init --org-id ...     # writes to the active context
+ads config app add --app-id ...  # app profiles are per context too
+ads context use default          # switch back
+ads context remove work          # delete a context and its local config
+```
+
+Scope a single command to another context without switching — `--context` overrides the active context for that command only and never changes it:
+
+```bash
+ads config init --context work --org-id ...
+ads campaigns list --context work --json
+```
+
+Check the current context anytime: `ads context current --json`, `ads context list --json`, or `ads config show --json` (which reports both `active_context` and the `context` the command resolved to).
+
 ## 🔐 1Password Setup
 
 Do not paste Apple Ads credentials into agent chat. Store them in 1Password and hydrate the local CLI config with the [1Password CLI (`op`)](https://developer.1password.com/docs/cli/).
@@ -221,6 +244,7 @@ ads reports summary --days 1 --json
 | Area | Commands |
 | --- | --- |
 | Config | `ads config init`, `show`, `test`, `app add`, `app list`, `app use`, `from-1password` |
+| Context | `ads context list`, `use`, `current`, `create`, `remove` |
 | Access | `ads acl list`, `me`, `search-apps`, `eligibility`, `countries` |
 | Campaigns | `ads campaigns list`, `get`, `audit`, `health`, `setup`, `create`, `update`, `pause`, `enable`, `delete` |
 | Ad groups | `ads adgroups list`, `create`, `pause`, `enable`, `delete` |
@@ -346,12 +370,20 @@ The canonical guide is [SKILL.md](SKILL.md). If you are packaging this for an ag
 
 ```text
 ~/.apple-ads-cli/
-|-- credentials.json    # Apple Ads API credentials; private values are redacted by `ads config show`
-|-- config.json         # App profiles, active app, countries, bid, and CPA goal
-`-- private-key.pem     # Optional local key path when hydrated from 1Password
+|-- context.json        # active context marker ({"active": "default"})
+|-- credentials.json    # Apple Ads API credentials for the default context; redacted by `ads config show`
+|-- apps.json           # App profiles, active app, countries, bid, and CPA goal for the default context
+|-- private-key.pem     # Optional local key path when hydrated from 1Password
+`-- contexts/
+    |-- work/           # named contexts hold their own credentials.json + apps.json
+    |   |-- credentials.json
+    |   `-- apps.json
+    `-- personal/
+        |-- credentials.json
+        `-- apps.json
 ```
 
-Override the location with `--config-dir` for tests, scripts, and isolated agent runs.
+The `default` context lives at the config root for backward compatibility. Override the location with `--config-dir`, or pick a context with `ads context use <name>` / `--context <name>`.
 
 ## 🛠️ Development
 

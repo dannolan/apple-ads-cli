@@ -7,10 +7,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
-const DirName = ".apple-ads-cli"
+const (
+	DirName          = ".apple-ads-cli"
+	DefaultContext   = "default"
+	contextStateFile = "context.json"
+)
+
+type ContextState struct {
+	Active string `json:"active,omitempty"`
+}
 
 type Credentials struct {
 	OrgID          int64  `json:"org_id"`
@@ -124,6 +133,110 @@ func (s *Store) ActiveApp(slug string) (App, string, error) {
 		return App{}, "", fmt.Errorf("app %q is not configured", slug)
 	}
 	return app, slug, nil
+}
+
+func (s *Store) contextStatePath() string { return filepath.Join(s.dir, contextStateFile) }
+
+func (s *Store) contextDir(name string) string { return filepath.Join(s.dir, "contexts", name) }
+
+// Context returns a Store scoped to the named context. The default context is
+// the config directory itself; named contexts live in contexts/<name>.
+func (s *Store) Context(name string) (*Store, error) {
+	if name == "" {
+		name = DefaultContext
+	}
+	if !ValidContextName(name) {
+		return nil, fmt.Errorf("invalid context name %q: use letters, numbers, '-' or '_'", name)
+	}
+	if name == DefaultContext {
+		return s, nil
+	}
+	return &Store{dir: s.contextDir(name)}, nil
+}
+
+func (s *Store) ActiveContext() (string, error) {
+	state := ContextState{}
+	if _, err := os.Stat(s.contextStatePath()); err == nil {
+		if err := readJSON(s.contextStatePath(), &state); err != nil {
+			return "", err
+		}
+	}
+	if state.Active != "" {
+		if _, err := os.Stat(s.contextDir(state.Active)); err == nil {
+			return state.Active, nil
+		}
+	}
+	return DefaultContext, nil
+}
+
+func (s *Store) SetActiveContext(name string) error {
+	if name == "" {
+		name = DefaultContext
+	}
+	if !ValidContextName(name) {
+		return fmt.Errorf("invalid context name %q: use letters, numbers, '-' or '_'", name)
+	}
+	if err := s.ensure(); err != nil {
+		return err
+	}
+	return writeJSON(s.contextStatePath(), ContextState{Active: name}, 0o600)
+}
+
+func (s *Store) ListContexts() ([]string, error) {
+	names := []string{DefaultContext}
+	entries, err := os.ReadDir(filepath.Join(s.dir, "contexts"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func (s *Store) RemoveContext(name string) error {
+	if name == "" {
+		return errors.New("context name is required")
+	}
+	if name == DefaultContext {
+		return errors.New("cannot remove the default context")
+	}
+	if !ValidContextName(name) {
+		return fmt.Errorf("invalid context name %q: use letters, numbers, '-' or '_'", name)
+	}
+	dir := s.contextDir(name)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("context %q does not exist", name)
+	}
+	active, err := s.ActiveContext()
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if active == name {
+		return s.SetActiveContext(DefaultContext)
+	}
+	return nil
+}
+
+func ValidContextName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-' || r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func Slug(name string) string {

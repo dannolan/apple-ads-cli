@@ -20,7 +20,11 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 		Use:   "init",
 		Short: "Write API credentials non-interactively",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store, err := ctx.Store()
+			context, err := ctx.ResolvedContext()
+			if err != nil {
+				return err
+			}
+			store, err := ctx.ContextStore()
 			if err != nil {
 				return err
 			}
@@ -28,7 +32,7 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 			if err := store.SaveCredentials(creds); err != nil {
 				return err
 			}
-			return ctx.Print(map[string]any{"ok": true, "config_dir": store.Dir(), "credentials": "saved"})
+			return ctx.Print(map[string]any{"ok": true, "context": context, "config_dir": store.Dir(), "credentials": "saved"})
 		},
 	}
 	init.Flags().Int64Var(&orgID, "org-id", 0, "Apple Ads org ID")
@@ -50,13 +54,36 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			creds, _ := store.LoadCredentials()
-			apps, _ := store.LoadApps()
+			active, err := store.ActiveContext()
+			if err != nil {
+				return err
+			}
+			contexts, err := store.ListContexts()
+			if err != nil {
+				return err
+			}
+			resolved, err := ctx.ResolvedContext()
+			if err != nil {
+				return err
+			}
+			cstore, err := ctx.ContextStore()
+			if err != nil {
+				return err
+			}
+			creds, _ := cstore.LoadCredentials()
+			apps, _ := cstore.LoadApps()
 			if creds.ClientID != "" {
 				creds.ClientID = redact(creds.ClientID)
 				creds.PrivateKeyPath = redactPath(creds.PrivateKeyPath)
 			}
-			return ctx.Print(map[string]any{"config_dir": store.Dir(), "credentials": creds, "apps": apps})
+			return ctx.Print(map[string]any{
+				"config_dir":     store.Dir(),
+				"active_context": active,
+				"context":        resolved,
+				"contexts":       contexts,
+				"credentials":    creds,
+				"apps":           apps,
+			})
 		},
 	}
 	test := &cobra.Command{
@@ -84,7 +111,11 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 		Use:   "add",
 		Short: "Add an app profile for agent workflows",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store, err := ctx.Store()
+			context, err := ctx.ResolvedContext()
+			if err != nil {
+				return err
+			}
+			store, err := ctx.ContextStore()
 			if err != nil {
 				return err
 			}
@@ -98,7 +129,7 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 			if err := store.SaveApps(apps); err != nil {
 				return err
 			}
-			return ctx.Print(map[string]any{"ok": true, "active_app": slug, "app": apps.Apps[slug]})
+			return ctx.Print(map[string]any{"ok": true, "context": context, "active_app": slug, "app": apps.Apps[slug]})
 		},
 	}
 	add.Flags().Int64Var(&appID, "app-id", 0, "Apple app adam ID")
@@ -113,7 +144,7 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 		Use:   "list",
 		Short: "List configured apps",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store, err := ctx.Store()
+			store, err := ctx.ContextStore()
 			if err != nil {
 				return err
 			}
@@ -129,7 +160,7 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 		Short: "Set active app",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store, err := ctx.Store()
+			store, err := ctx.ContextStore()
 			if err != nil {
 				return err
 			}
@@ -161,7 +192,11 @@ func onePasswordCommand(ctx *appContext) *cobra.Command {
 		Use:   "from-1password",
 		Short: "Hydrate ads config from 1Password CLI secret references",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store, err := ctx.Store()
+			context, err := ctx.ResolvedContext()
+			if err != nil {
+				return err
+			}
+			store, err := ctx.ContextStore()
 			if err != nil {
 				return err
 			}
@@ -204,7 +239,7 @@ func onePasswordCommand(ctx *appContext) *cobra.Command {
 			if err := store.SaveCredentials(creds); err != nil {
 				return err
 			}
-			result := map[string]any{"ok": true, "config_dir": store.Dir(), "credentials": "saved", "private_key_path": "<redacted-path>"}
+			result := map[string]any{"ok": true, "context": context, "config_dir": store.Dir(), "credentials": "saved", "private_key_path": "<redacted-path>"}
 			if appID != 0 && appName != "" {
 				apps, err := store.LoadApps()
 				if err != nil {

@@ -15,6 +15,7 @@ import (
 
 type appContext struct {
 	ConfigDir string
+	Context   string
 	AppSlug   string
 	JSON      bool
 	Pretty    bool
@@ -36,8 +37,34 @@ func (a *appContext) Store() (*config.Store, error) {
 	return store, nil
 }
 
-func (a *appContext) Client() (*appleads.Client, error) {
+func (a *appContext) ResolvedContext() (string, error) {
+	if a.Context != "" {
+		if !config.ValidContextName(a.Context) {
+			return "", fmt.Errorf("invalid context name %q: use letters, numbers, '-' or '_'", a.Context)
+		}
+		return a.Context, nil
+	}
 	store, err := a.Store()
+	if err != nil {
+		return "", err
+	}
+	return store.ActiveContext()
+}
+
+func (a *appContext) ContextStore() (*config.Store, error) {
+	name, err := a.ResolvedContext()
+	if err != nil {
+		return nil, err
+	}
+	store, err := a.Store()
+	if err != nil {
+		return nil, err
+	}
+	return store.Context(name)
+}
+
+func (a *appContext) Client() (*appleads.Client, error) {
+	store, err := a.ContextStore()
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +76,7 @@ func (a *appContext) Client() (*appleads.Client, error) {
 }
 
 func (a *appContext) ActiveApp() (config.App, string, error) {
-	store, err := a.Store()
+	store, err := a.ContextStore()
 	if err != nil {
 		return config.App{}, "", err
 	}
@@ -126,6 +153,9 @@ func tableRows(value any) ([]map[string]any, bool) {
 		return rows, true
 	}
 	if rows, ok := sliceMaps(m["campaigns"]); ok {
+		return rows, true
+	}
+	if rows, ok := sliceMaps(m["contexts"]); ok {
 		return rows, true
 	}
 	if data, ok := m["data"].(map[string]any); ok {
