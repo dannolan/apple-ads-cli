@@ -17,6 +17,23 @@ Use `ads` for Apple Ads account work. It is agent-first: inspect state, produce 
 - Do not increase budgets, pause campaigns, delete entities, or add broad-match keywords unless the user asked for that exact class of change.
 - If a typed command is missing, use `ads api`, still dry-run first for non-GET methods.
 
+## API Version
+
+The CLI targets both the Campaign Management API v5 (default) and the new Apple Ads Platform API v1. Check which one the context uses before reporting or mutating:
+
+```bash
+ads config show --json     # reports api_version and ad_account_id
+```
+
+Switch a context to the Platform API v1 (v5 sunsets January 26, 2027):
+
+```bash
+ads config api v1 --json
+ads config ad-account <id> --json
+```
+
+Or override one command with `--api v1`. On v1 all wrapped commands use the Platform API shapes automatically, and v1-only features are available (terms, recommendations, suggestions, change history, ad accounts, shared budgets, insights). On v1, remember: money is `{"amount","currency"}`, bids live under `bidStrategy.bid`, and list/report responses use the `result` envelope with `/{entity}/query` POST endpoints.
+
 ## First Inspection
 
 ```bash
@@ -191,3 +208,37 @@ ads api GET /me --no-org-context --json
 ```
 
 Non-GET methods dry-run unless `--apply` is present.
+
+## Platform API v1 Features
+
+On v1 (`ads config api v1`), these commands are available. Use them for keyword research and campaign optimization:
+
+```bash
+# Search term popularity — trending terms by genre and country
+ads terms --country US --genre PRODUCTIVITY --granularity WEEKLY_SUN_SAT --json
+ads terms --country GB --genre GAMES --granularity MONTHLY --days 30 --json
+
+# Recommendations — query first, then apply/dismiss only with user approval
+ads recommendations keyword query --json
+ads recommendations keyword apply --id rec-kw-001 --apply --json
+ads recommendations target-cpa query --json
+ads recommendations budget query --json
+
+# Suggestions (read-only keyword/phrase/category/target-CPA research)
+ads suggestions keywords --json
+ads suggestions target-cpa --json
+
+# Change history audit
+ads change-history query --entity-type Campaign --json
+ads change-history detail <detail-id> --json
+
+# Account + budget administration
+ads ad-accounts list --json
+ads ad-accounts resources --resource-type CONTENT_PROVIDER --json
+ads shared-budgets list --json
+
+# Synchronous impression share
+ads insights impression-share <campaign-id> --days 14 --json
+```
+
+Search term popularity powers keyword strategy: identify high-popularity terms in a genre/country before adding exact keywords, and monitor rank trends weekly.

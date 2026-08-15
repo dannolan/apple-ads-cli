@@ -28,6 +28,7 @@ func NewRootCommandWithContext() (*cobra.Command, *appContext) {
 	root.PersistentFlags().StringVar(&ctx.ConfigDir, "config-dir", "", "config directory; defaults to ~/.apple-ads-cli")
 	root.PersistentFlags().StringVar(&ctx.Context, "context", "", "context name to operate on; defaults to the active context")
 	root.PersistentFlags().StringVar(&ctx.AppSlug, "app", "", "configured app slug to operate on")
+	root.PersistentFlags().StringVar(&ctx.APIOverride, "api", "", "API version override: v5 (default) or v1")
 	root.PersistentFlags().BoolVar(&ctx.JSON, "json", false, "emit compact JSON")
 	root.PersistentFlags().BoolVar(&ctx.Pretty, "pretty", true, "pretty-print JSON output")
 	root.PersistentFlags().BoolVar(&ctx.Table, "table", false, "emit table output for common list and report responses")
@@ -45,6 +46,13 @@ func NewRootCommandWithContext() (*cobra.Command, *appContext) {
 		newGeoCommand(ctx),
 		newAdsCommand(ctx),
 		newOptimizeCommand(ctx),
+		newTermsCommand(ctx),
+		newRecommendationsCommand(ctx),
+		newSuggestionsCommand(ctx),
+		newChangeHistoryCommand(ctx),
+		newAdAccountsCommand(ctx),
+		newInsightsCommand(ctx),
+		newSharedBudgetsCommand(ctx),
 		newSmokeCommand(ctx),
 		newVersionCommand(ctx),
 	)

@@ -23,10 +23,23 @@ type ContextState struct {
 
 type Credentials struct {
 	OrgID          int64  `json:"org_id"`
+	AdAccountID    int64  `json:"ad_account_id,omitempty"`
+	APIVersion     string `json:"api_version,omitempty"`
 	ClientID       string `json:"client_id"`
 	TeamID         string `json:"team_id"`
 	KeyID          string `json:"key_id"`
 	PrivateKeyPath string `json:"private_key_path"`
+}
+
+// NormalizeAPIVersion coerces a configured API version to "v5" or "v1",
+// defaulting to "v5" when unset or invalid.
+func NormalizeAPIVersion(version string) string {
+	switch strings.TrimSpace(strings.ToLower(version)) {
+	case "v1":
+		return "v1"
+	default:
+		return "v5"
+	}
 }
 
 type App struct {

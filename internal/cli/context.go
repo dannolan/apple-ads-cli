@@ -14,15 +14,16 @@ import (
 )
 
 type appContext struct {
-	ConfigDir string
-	Context   string
-	AppSlug   string
-	JSON      bool
-	Pretty    bool
-	Table     bool
-	Out       io.Writer
-	Err       io.Writer
-	store     *config.Store
+	ConfigDir   string
+	Context     string
+	AppSlug     string
+	APIOverride string
+	JSON        bool
+	Pretty      bool
+	Table       bool
+	Out         io.Writer
+	Err         io.Writer
+	store       *config.Store
 }
 
 func (a *appContext) Store() (*config.Store, error) {
@@ -72,8 +73,31 @@ func (a *appContext) Client() (*appleads.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load credentials: %w", err)
 	}
+	if a.APIOverride != "" {
+		creds.APIVersion = config.NormalizeAPIVersion(a.APIOverride)
+	}
 	return appleads.NewClient(creds), nil
 }
+
+// APIVersion resolves the effective API version without requiring
+// credentials, so dry-runs can render v5/v1 payloads before secrets exist.
+func (a *appContext) APIVersion() string {
+	if a.APIOverride != "" {
+		return config.NormalizeAPIVersion(a.APIOverride)
+	}
+	store, err := a.ContextStore()
+	if err != nil {
+		return "v5"
+	}
+	creds, err := store.LoadCredentials()
+	if err != nil {
+		return "v5"
+	}
+	return config.NormalizeAPIVersion(creds.APIVersion)
+}
+
+// v1Mode reports whether the effective API version is the Platform API v1.
+func (a *appContext) v1Mode() bool { return a.APIVersion() == "v1" }
 
 func (a *appContext) ActiveApp() (config.App, string, error) {
 	store, err := a.ContextStore()
@@ -164,6 +188,10 @@ func tableRows(value any) ([]map[string]any, bool) {
 				return reportRows(rows), true
 			}
 		}
+	}
+	// Platform API v1 report shape: result.rows with metadata + totalMetrics.
+	if rows := v1ReportRows(m); len(rows) > 0 {
+		return rows, true
 	}
 	return nil, false
 }

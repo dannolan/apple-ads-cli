@@ -4,7 +4,7 @@
 
 [![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![CLI](https://img.shields.io/badge/binary-ads-111827)](#quick-start)
-[![Apple Ads API](https://img.shields.io/badge/Apple%20Ads%20API-v5-111827?logo=apple&logoColor=white)](https://developer.apple.com/documentation/apple_ads)
+[![Apple Ads API](https://img.shields.io/badge/Apple%20Ads%20API-v5%20%2F%20Platform%20v1-111827?logo=apple&logoColor=white)](https://developer.apple.com/documentation/apple_ads)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ```bash
@@ -41,6 +41,7 @@ This is unofficial. It is also the CLI Apple Ads should have had.
 ## 🚀 Coverage
 
 - Campaigns, ad groups, keywords, negative keywords, reports, budgets, geo, ads, creatives, ACLs.
+- **Apple Ads Platform API v1** — opt in per context (`ads config api v1`) with all new endpoints: search term popularity, recommendations, suggestions, change history, ad accounts, shared budgets, impression share.
 - Dry-run mutations everywhere spend can change.
 - Clean JSON for agents, scripts, and dashboards.
 - Raw API access without writing OAuth code.
@@ -157,6 +158,56 @@ ads campaigns list --context work --json
 
 Check the current context anytime: `ads context current --json`, `ads context list --json`, or `ads config show --json` (which reports both `active_context` and the `context` the command resolved to).
 
+## 🆕 Apple Ads Platform API v1
+
+Apple's Campaign Management API v5 is sunsetting **January 26, 2027** in favor of the new Apple Ads Platform API v1 (`https://api.ads.apple.com/v1`). `ads` supports both. The default stays v5 so existing setups keep working; flip a context to v1 when you're ready to migrate:
+
+```bash
+ads config api v1 --json             # per-context API version switch
+ads config ad-account 123456 --json  # v1 replaces orgId with adAccountId
+ads config show --json               # confirm api_version + ad_account_id
+```
+
+Or override for a single command with `--api v1` (no config change):
+
+```bash
+ads campaigns list --api v1 --json
+```
+
+On v1 the CLI automatically uses the flattened `/{entity}/query` endpoints, the `result` envelope, `adAccountId` headers, money objects, `bidStrategy.bid` bids, and synchronous reports. New v1-only commands:
+
+```bash
+# Search term popularity ("the terms stuff") — trending terms by genre + country
+ads terms --country US --genre PRODUCTIVITY --granularity WEEKLY_SUN_SAT --json
+ads terms --country GB --genre GAMES --granularity MONTHLY --days 30 --json
+
+# Recommendations — query, then apply or dismiss
+ads recommendations keyword query --json
+ads recommendations keyword apply --id rec-kw-001 --apply --json
+ads recommendations target-cpa query --json
+ads recommendations budget dismiss --id rec-budget-001 --apply --json
+
+# Suggestions (read-only)
+ads suggestions keywords --body '{"filters":[...]}' --json
+ads suggestions target-cpa --json
+
+# Change history (audit trail with field-level before/after)
+ads change-history query --entity-type Campaign --json
+ads change-history detail Campaign.444555666.txn_abc123def456 --json
+
+# Ad account management
+ads ad-accounts list --json
+ads ad-accounts get 123456 --json
+ads ad-accounts resources --resource-type CONTENT_PROVIDER --json
+
+# Insights + shared budgets
+ads insights impression-share <campaign-id> --days 14 --json
+ads shared-budgets list --json
+ads shared-budgets get 777890001 --json
+```
+
+All wrapped commands (campaigns, adgroups, keywords, reports, budget, ads, etc.) are v1-aware: in v1 mode they hit the Platform API shapes above automatically. Dry-run protection and `--json` output behave identically.
+
 ## 🔐 1Password Setup
 
 Do not paste Apple Ads credentials into agent chat. Store them in 1Password and hydrate the local CLI config with the [1Password CLI (`op`)](https://developer.1password.com/docs/cli/).
@@ -165,7 +216,7 @@ Recommended layout:
 
 | 1Password object | Name | Fields |
 | --- | --- | --- |
-| API credential item | `Apple Ads API` | `org_id`, `client_id`, `team_id`, `key_id` |
+| API credential item | `Apple Ads API` | `org_id`, `client_id`, `team_id`, `key_id`, `ad_account_id` (optional), `api_version` (optional) |
 | Document | `Apple Ads API Private Key` | EC private key PEM |
 
 Then run:
@@ -243,7 +294,7 @@ ads reports summary --days 1 --json
 
 | Area | Commands |
 | --- | --- |
-| Config | `ads config init`, `show`, `test`, `app add`, `app list`, `app use`, `from-1password` |
+| Config | `ads config init`, `show`, `test`, `api`, `ad-account`, `app add`, `app list`, `app use`, `from-1password` |
 | Context | `ads context list`, `use`, `current`, `create`, `remove` |
 | Access | `ads acl list`, `me`, `search-apps`, `eligibility`, `countries` |
 | Campaigns | `ads campaigns list`, `get`, `audit`, `health`, `setup`, `create`, `update`, `pause`, `enable`, `delete` |
@@ -254,6 +305,13 @@ ads reports summary --days 1 --json
 | Budget | `ads budget list`, `get`, `status`, `create` |
 | Geo | `ads geo search`, `show`, `set` |
 | Ads and creatives | `ads ads list`, `create`, `delete`, `creative`, `creatives`, `product-pages`, `rejections` |
+| Terms (v1) | `ads terms` |
+| Recommendations (v1) | `ads recommendations keyword|target-cpa|budget query|apply|dismiss` |
+| Suggestions (v1) | `ads suggestions keywords|phrases|categories|target-cpa` |
+| Change history (v1) | `ads change-history query|detail` |
+| Ad accounts (v1) | `ads ad-accounts list|get|create|update|resources` |
+| Insights (v1) | `ads insights impression-share` |
+| Shared budgets (v1) | `ads shared-budgets list|get` |
 | Escape hatch | `ads api <method> <path>` |
 
 Print the live command manifest:

@@ -14,8 +14,8 @@ import (
 
 func newConfigCommand(ctx *appContext) *cobra.Command {
 	cmd := &cobra.Command{Use: "config", Short: "Manage local Apple Ads credentials and apps"}
-	var orgID int64
-	var clientID, teamID, keyID, privateKey string
+	var orgID, adAccountID int64
+	var clientID, teamID, keyID, privateKey, apiVersion string
 	init := &cobra.Command{
 		Use:   "init",
 		Short: "Write API credentials non-interactively",
@@ -28,14 +28,16 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			creds := config.Credentials{OrgID: orgID, ClientID: clientID, TeamID: teamID, KeyID: keyID, PrivateKeyPath: privateKey}
+			creds := config.Credentials{OrgID: orgID, AdAccountID: adAccountID, APIVersion: config.NormalizeAPIVersion(apiVersion), ClientID: clientID, TeamID: teamID, KeyID: keyID, PrivateKeyPath: privateKey}
 			if err := store.SaveCredentials(creds); err != nil {
 				return err
 			}
-			return ctx.Print(map[string]any{"ok": true, "context": context, "config_dir": store.Dir(), "credentials": "saved"})
+			return ctx.Print(map[string]any{"ok": true, "context": context, "config_dir": store.Dir(), "credentials": "saved", "api_version": creds.APIVersion})
 		},
 	}
 	init.Flags().Int64Var(&orgID, "org-id", 0, "Apple Ads org ID")
+	init.Flags().Int64Var(&adAccountID, "ad-account-id", 0, "Apple Ads ad account ID (required for api v1)")
+	init.Flags().StringVar(&apiVersion, "api-version", "v5", "API version: v5 or v1")
 	init.Flags().StringVar(&clientID, "client-id", "", "Apple Ads client ID")
 	init.Flags().StringVar(&teamID, "team-id", "", "Apple Ads team ID")
 	init.Flags().StringVar(&keyID, "key-id", "", "Apple Ads key ID")
@@ -98,7 +100,56 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return ctx.Print(map[string]any{"ok": true, "me": resp["data"]})
+			me := resp["data"]
+			if me == nil {
+				me = resp["result"]
+			}
+			return ctx.Print(map[string]any{"ok": true, "api_version": client.Version, "me": me})
+		},
+	}
+	api := &cobra.Command{
+		Use:   "api <v5|v1>",
+		Short: "Set the context API version (Platform API v1 opt-in)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := ctx.ContextStore()
+			if err != nil {
+				return err
+			}
+			version := config.NormalizeAPIVersion(args[0])
+			creds, err := store.LoadCredentials()
+			if err != nil {
+				return err
+			}
+			creds.APIVersion = version
+			if err := store.SaveCredentials(creds); err != nil {
+				return err
+			}
+			return ctx.Print(map[string]any{"ok": true, "api_version": version})
+		},
+	}
+	adAccount := &cobra.Command{
+		Use:   "ad-account <id>",
+		Short: "Set the context ad account ID (Platform API v1)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := strconv.ParseInt(args[0], 10, 64)
+			if err != nil {
+				return fmt.Errorf("ad account id must be numeric: %w", err)
+			}
+			store, err := ctx.ContextStore()
+			if err != nil {
+				return err
+			}
+			creds, err := store.LoadCredentials()
+			if err != nil {
+				return err
+			}
+			creds.AdAccountID = id
+			if err := store.SaveCredentials(creds); err != nil {
+				return err
+			}
+			return ctx.Print(map[string]any{"ok": true, "ad_account_id": id})
 		},
 	}
 	fromOnePassword := onePasswordCommand(ctx)
@@ -179,7 +230,7 @@ func newConfigCommand(ctx *appContext) *cobra.Command {
 		},
 	}
 	app.AddCommand(add, list, use)
-	cmd.AddCommand(init, show, test, fromOnePassword, app)
+	cmd.AddCommand(init, show, test, api, adAccount, fromOnePassword, app)
 	return cmd
 }
 
@@ -236,6 +287,14 @@ func onePasswordCommand(ctx *appContext) *cobra.Command {
 				return err
 			}
 			creds := config.Credentials{OrgID: orgID, ClientID: clientID, TeamID: teamID, KeyID: keyID, PrivateKeyPath: keyPath}
+			if adAccountRaw, _ := opRead(vault, item, "ad_account_id"); adAccountRaw != "" {
+				if parsed, parseErr := strconv.ParseInt(adAccountRaw, 10, 64); parseErr == nil {
+					creds.AdAccountID = parsed
+				}
+			}
+			if apiVersion, _ := opRead(vault, item, "api_version"); apiVersion != "" {
+				creds.APIVersion = config.NormalizeAPIVersion(apiVersion)
+			}
 			if err := store.SaveCredentials(creds); err != nil {
 				return err
 			}

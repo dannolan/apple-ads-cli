@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	TokenURL   = "https://appleid.apple.com/auth/oauth2/token"
-	APIBaseURL = "https://api.searchads.apple.com/api/v5"
+	TokenURL     = "https://appleid.apple.com/auth/oauth2/token"
+	APIBaseURL   = "https://api.searchads.apple.com/api/v5"
+	APIBaseURLV1 = "https://api.ads.apple.com/v1"
 )
 
 type Client struct {
@@ -30,8 +31,17 @@ type Client struct {
 	Creds       config.Credentials
 	BaseURL     string
 	TokenURL    string
+	Version     string
 	token       string
 	tokenExpiry time.Time
+}
+
+// QueryFilter is a filter condition used by the Apple Ads Platform API v1
+// /query endpoints.
+type QueryFilter struct {
+	Field    string `json:"field"`
+	Operator string `json:"operator"`
+	Value    any    `json:"value"`
 }
 
 type RequestOptions struct {
@@ -50,11 +60,17 @@ type Page struct {
 }
 
 func NewClient(creds config.Credentials) *Client {
+	version := config.NormalizeAPIVersion(creds.APIVersion)
+	base := APIBaseURL
+	if version == "v1" {
+		base = APIBaseURLV1
+	}
 	return &Client{
 		HTTP:     &http.Client{Timeout: 60 * time.Second},
 		Creds:    creds,
-		BaseURL:  APIBaseURL,
+		BaseURL:  base,
 		TokenURL: TokenURL,
+		Version:  version,
 	}
 }
 
@@ -85,7 +101,15 @@ func (c *Client) Request(opts RequestOptions) (map[string]any, error) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	if !opts.SkipOrgContext {
-		req.Header.Set("X-AP-Context", fmt.Sprintf("orgId=%d", c.Creds.OrgID))
+		if c.Version == "v1" {
+			id := c.Creds.AdAccountID
+			if id == 0 {
+				id = c.Creds.OrgID
+			}
+			req.Header.Set("X-AP-Context", fmt.Sprintf("adAccountId=%d", id))
+		} else {
+			req.Header.Set("X-AP-Context", fmt.Sprintf("orgId=%d", c.Creds.OrgID))
+		}
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -109,6 +133,62 @@ func (c *Client) Request(opts RequestOptions) (map[string]any, error) {
 	return out, nil
 }
 
+// Payload returns the primary result object from an API response, handling
+// both the Campaign Management API v5 "data" envelope and the Platform API
+// v1 "result" envelope.
+func (c *Client) Payload(resp map[string]any) any {
+	key := "data"
+	if c.Version == "v1" {
+		key = "result"
+	}
+	if v, ok := resp[key]; ok {
+		return v
+	}
+	return resp
+}
+
+// List fetches all entities of a resource. In v5 it uses the paginated GET
+// endpoint; in Platform API v1 it POSTs to the /query endpoint with optional
+// filters.
+func (c *Client) List(v5Path, v1Path string, filters []QueryFilter) ([]map[string]any, error) {
+	if c.Version == "v1" {
+		return c.Query(v1Path, filters, nil)
+	}
+	return c.Paginate(v5Path, nil)
+}
+
+// Query performs a Platform API v1 POST /query request, walking pagination
+// via offset/pageSize. In v5 it falls back to Paginate against the given path.
+func (c *Client) Query(path string, filters []QueryFilter, sorting []map[string]any) ([]map[string]any, error) {
+	if c.Version != "v1" {
+		return c.Paginate(path, nil)
+	}
+	out := []map[string]any{}
+	offset := 0
+	for {
+		body := map[string]any{}
+		if len(filters) > 0 {
+			body["filters"] = filters
+		}
+		if len(sorting) > 0 {
+			body["sorting"] = sorting
+		}
+		body["pagination"] = map[string]any{"offset": offset, "pageSize": 1000}
+		resp, err := c.Request(RequestOptions{Method: http.MethodPost, Path: path, Body: body})
+		if err != nil {
+			return nil, err
+		}
+		items := payloadItems(c.Payload(resp))
+		out = append(out, items...)
+		total := queryTotal(resp)
+		offset += len(items)
+		if len(items) == 0 || offset >= total {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (c *Client) Paginate(path string, q url.Values) ([]map[string]any, error) {
 	if q == nil {
 		q = url.Values{}
@@ -126,19 +206,44 @@ func (c *Client) Paginate(path string, q url.Values) ([]map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		data, _ := resp["data"].([]any)
-		for _, item := range data {
-			if m, ok := item.(map[string]any); ok {
-				out = append(out, m)
-			}
-		}
+		items := payloadItems(c.Payload(resp))
+		out = append(out, items...)
 		total := paginationTotal(resp)
-		offset += len(data)
-		if len(data) == 0 || offset >= total {
+		offset += len(items)
+		if len(items) == 0 || offset >= total {
 			break
 		}
 	}
 	return out, nil
+}
+
+func payloadItems(value any) []map[string]any {
+	out := []map[string]any{}
+	switch v := value.(type) {
+	case []map[string]any:
+		out = append(out, v...)
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+func queryTotal(resp map[string]any) int {
+	p, _ := resp["pagination"].(map[string]any)
+	switch v := p["totalCount"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	default:
+		return 0
+	}
 }
 
 func paginationTotal(resp map[string]any) int {

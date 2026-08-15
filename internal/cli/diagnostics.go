@@ -87,7 +87,7 @@ func reportDiagnose(ctx *appContext) *cobra.Command {
 }
 
 func buildCampaignHealth(client *appleads.Client, days int) (map[string]any, error) {
-	campaigns, err := client.Paginate("/campaigns", nil)
+	campaigns, err := client.List("/campaigns", "/campaigns/query", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func buildCampaignHealth(client *appleads.Client, days int) (map[string]any, err
 }
 
 func buildAccountSnapshot(client *appleads.Client, app any, slug string, days int) (map[string]any, error) {
-	campaigns, err := client.Paginate("/campaigns", nil)
+	campaigns, err := client.List("/campaigns", "/campaigns/query", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -155,12 +155,12 @@ func buildAccountSnapshot(client *appleads.Client, app any, slug string, days in
 	campaignDetails := []map[string]any{}
 	for _, c := range campaigns {
 		campaignID := idString(c["id"])
-		adgroups, _ := client.Paginate(fmt.Sprintf("/campaigns/%s/adgroups", campaignID), nil)
-		negatives, _ := client.Paginate(fmt.Sprintf("/campaigns/%s/negativekeywords", campaignID), nil)
+		adgroups, _ := client.List(fmt.Sprintf("/campaigns/%s/adgroups", campaignID), "/adgroups/query", []appleads.QueryFilter{queryFilter("campaignId", "EQUALS", numericID(campaignID))})
+		negatives, _ := client.List(fmt.Sprintf("/campaigns/%s/negativekeywords", campaignID), "/negative-keywords/query", []appleads.QueryFilter{queryFilter("campaignId", "EQUALS", numericID(campaignID))})
 		adgroupSummaries := []map[string]any{}
 		for _, adgroup := range adgroups {
 			adgroupID := idString(adgroup["id"])
-			keywords, _ := client.Paginate(fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords", campaignID, adgroupID), nil)
+			keywords, _ := client.List(fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords", campaignID, adgroupID), "/keywords/query", []appleads.QueryFilter{queryFilter("adGroupId", "EQUALS", numericID(adgroupID))})
 			adgroupSummaries = append(adgroupSummaries, map[string]any{"adgroup": adgroup, "keyword_count": len(keywords), "keywords": keywords})
 		}
 		campaignDetails = append(campaignDetails, map[string]any{"campaign": c, "adgroups": adgroupSummaries, "negative_keyword_count": len(negatives), "negative_keywords": negatives})
@@ -181,7 +181,7 @@ func diagnoseCampaign(client *appleads.Client, campaignID string, days int) (map
 		return nil, err
 	}
 	campaign := resourceMap(campaignResp)
-	adgroups, err := client.Paginate(fmt.Sprintf("/campaigns/%s/adgroups", campaignID), nil)
+	adgroups, err := client.List(fmt.Sprintf("/campaigns/%s/adgroups", campaignID), "/adgroups/query", []appleads.QueryFilter{queryFilter("campaignId", "EQUALS", numericID(campaignID))})
 	if err != nil {
 		return nil, err
 	}
@@ -193,13 +193,13 @@ func diagnoseCampaign(client *appleads.Client, campaignID string, days int) (map
 		if isRunning(adgroup) {
 			runningAdgroups++
 		}
-		keywords, _ := client.Paginate(fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords", campaignID, adgroupID), nil)
+		keywords, _ := client.List(fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords", campaignID, adgroupID), "/keywords/query", []appleads.QueryFilter{queryFilter("adGroupId", "EQUALS", numericID(adgroupID))})
 		keywordsByAdgroup[adgroupID] = len(keywords)
 		if len(keywords) == 0 && !boolField(adgroup, "automatedKeywordsOptIn") {
 			findings = append(findings, finding("warning", "adgroup_no_keywords", "Ad group has no targeting keywords and Search Match is off", campaignID, map[string]any{"adgroup_id": adgroupID, "adgroup_name": adgroup["name"]}))
 		}
 	}
-	negatives, err := client.Paginate(fmt.Sprintf("/campaigns/%s/negativekeywords", campaignID), nil)
+	negatives, err := client.List(fmt.Sprintf("/campaigns/%s/negativekeywords", campaignID), "/negative-keywords/query", []appleads.QueryFilter{queryFilter("campaignId", "EQUALS", numericID(campaignID))})
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +230,7 @@ func diagnoseCampaign(client *appleads.Client, campaignID string, days int) (map
 }
 
 func buildOptimizePlan(client *appleads.Client, goal float64, days int) (map[string]any, error) {
-	campaigns, err := client.Paginate("/campaigns", nil)
+	campaigns, err := client.List("/campaigns", "/campaigns/query", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +305,18 @@ func optimizeCommands(promotions, negatives []map[string]any) []string {
 func runReportRows(client *appleads.Client, path string, days int) ([]map[string]any, error) {
 	endDate := time.Now()
 	startDate := endDate.AddDate(0, 0, -days)
-	body := buildReportBody(startDate.Format("2006-01-02"), endDate.Format("2006-01-02"), path)
+	start := startDate.Format("2006-01-02")
+	end := endDate.Format("2006-01-02")
+	if isV1(client) {
+		spec := v1ReportSpec(path)
+		body := v1ReportBody(spec, start, end, "DAILY")
+		resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: v1ReportPath(spec), Body: body})
+		if err != nil {
+			return nil, err
+		}
+		return v1ReportRows(resp), nil
+	}
+	body := buildReportBody(start, end, path)
 	resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: path, Body: body})
 	if err != nil {
 		return nil, err
@@ -419,12 +430,18 @@ func resourceMap(value any) map[string]any {
 		if data, ok := m["data"].(map[string]any); ok {
 			return data
 		}
+		if result, ok := m["result"].(map[string]any); ok {
+			return result
+		}
 		return m
 	}
 	if values, ok := value.([]any); ok && len(values) > 0 {
 		if m, ok := values[0].(map[string]any); ok {
 			if data, ok := m["data"].(map[string]any); ok {
 				return data
+			}
+			if result, ok := m["result"].(map[string]any); ok {
+				return result
 			}
 			return m
 		}

@@ -47,13 +47,24 @@ func eligibilityCommand(ctx *appContext) *cobra.Command {
 		Short: "Check app advertising eligibility",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := map[string]any{}
-			if parsed := parseCSV(conditions); len(parsed) > 0 {
-				body["conditions"] = parsed
-			}
 			client, err := ctx.Client()
 			if err != nil {
 				return err
+			}
+			if isV1(client) {
+				body := map[string]any{
+					"filters":    []appleads.QueryFilter{queryFilter("adamId", "EQUALS", numericID(args[0]))},
+					"pagination": map[string]any{"offset": 0, "pageSize": 20},
+				}
+				resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: "/eligibilities/apps/query", Body: body})
+				if err != nil {
+					return err
+				}
+				return ctx.Print(resp)
+			}
+			body := map[string]any{}
+			if parsed := parseCSV(conditions); len(parsed) > 0 {
+				body["conditions"] = parsed
 			}
 			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: fmt.Sprintf("/apps/%s/eligibilities/find", args[0]), Body: body})
 			if err != nil {
@@ -62,17 +73,17 @@ func eligibilityCommand(ctx *appContext) *cobra.Command {
 			return ctx.Print(resp)
 		},
 	}
-	cmd.Flags().StringVar(&conditions, "conditions", "", "optional eligibility conditions, comma separated")
+	cmd.Flags().StringVar(&conditions, "conditions", "", "optional eligibility conditions, comma separated (v5 only)")
 	return cmd
 }
 
 func newCampaignsCommand(ctx *appContext) *cobra.Command {
 	cmd := &cobra.Command{Use: "campaigns", Short: "Inspect and mutate campaigns"}
-	cmd.AddCommand(listEndpoint(ctx, "list", "/campaigns"))
+	cmd.AddCommand(listCommand(ctx, "list", "/campaigns", "/campaigns/query", nil))
 	cmd.AddCommand(idGet(ctx, "get <campaign-id>", "/campaigns/%s", false))
 	cmd.AddCommand(campaignStatusCommand(ctx, "pause <campaign-id>", "PAUSED"))
 	cmd.AddCommand(campaignStatusCommand(ctx, "enable <campaign-id>", "ENABLED"))
-	cmd.AddCommand(deleteCommand(ctx, "delete <campaign-id>", "/campaigns/%s"))
+	cmd.AddCommand(deleteCommand(ctx, "delete <campaign-id>", "/campaigns/%s", "/campaigns/%s"))
 	cmd.AddCommand(campaignCreate(ctx), campaignUpdate(ctx), campaignRename(ctx), campaignSetBudget(ctx), campaignSetCountries(ctx), campaignAudit(ctx), campaignHealth(ctx), campaignSetup(ctx))
 	return cmd
 }
@@ -89,16 +100,21 @@ func campaignCreate(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{
-				"name":               name,
-				"adamId":             app.ID,
-				"dailyBudgetAmount":  money(dailyBudget, app.DefaultCurrency),
-				"countriesOrRegions": parseCSV(countries),
-				"status":             "ENABLED",
-				"adChannelType":      "SEARCH",
-				"billingEvent":       "TAPS",
-				"supplySources":      []string{"APPSTORE_SEARCH_RESULTS"},
-				"budgetAmount":       nil,
+			var body map[string]any
+			if ctx.v1Mode() {
+				body = v1CampaignCreateBody(name, app.ID, dailyBudget, parseCSV(countries), ctx.DefaultCurrency())
+			} else {
+				body = map[string]any{
+					"name":               name,
+					"adamId":             app.ID,
+					"dailyBudgetAmount":  money(dailyBudget, app.DefaultCurrency),
+					"countriesOrRegions": parseCSV(countries),
+					"status":             "ENABLED",
+					"adChannelType":      "SEARCH",
+					"billingEvent":       "TAPS",
+					"supplySources":      []string{"APPSTORE_SEARCH_RESULTS"},
+					"budgetAmount":       nil,
+				}
 			}
 			if !apply {
 				return ctx.Print(dryRunPayload("POST", "/campaigns", body))
@@ -134,16 +150,24 @@ func campaignUpdate(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body = campaignUpdatePayload(body)
+			m, _ := body.(map[string]any)
+			payload := campaignUpdatePayload(m)
+			if ctx.v1Mode() {
+				if m != nil {
+					payload = v1CampaignUpdateBody(m)
+				} else {
+					payload = body
+				}
+			}
 			path := fmt.Sprintf("/campaigns/%s", args[0])
 			if !apply {
-				return ctx.Print(dryRunPayload("PUT", path, body))
+				return ctx.Print(dryRunPayload("PUT", path, payload))
 			}
 			client, err := ctx.Client()
 			if err != nil {
 				return err
 			}
-			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPut, Path: path, Body: body})
+			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPut, Path: path, Body: payload})
 			if err != nil {
 				return err
 			}
@@ -194,6 +218,9 @@ func campaignPatchCommand(ctx *appContext, use, short string, body func() map[st
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			payload := campaignUpdatePayload(body())
+			if ctx.v1Mode() {
+				payload = v1CampaignUpdateBody(body())
+			}
 			path := fmt.Sprintf("/campaigns/%s", args[0])
 			if !apply {
 				return ctx.Print(dryRunPayload("PUT", path, payload))
@@ -222,16 +249,19 @@ func campaignStatusCommand(ctx *appContext, use, status string) *cobra.Command {
 		Use:  use,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := campaignUpdatePayload(map[string]any{"status": status})
+			payload := campaignUpdatePayload(map[string]any{"status": status})
+			if ctx.v1Mode() {
+				payload = map[string]any{"status": status}
+			}
 			path := fmt.Sprintf("/campaigns/%s", args[0])
 			if !apply {
-				return ctx.Print(dryRunPayload("PUT", path, body))
+				return ctx.Print(dryRunPayload("PUT", path, payload))
 			}
 			client, err := ctx.Client()
 			if err != nil {
 				return err
 			}
-			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPut, Path: path, Body: body})
+			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPut, Path: path, Body: payload})
 			if err != nil {
 				return err
 			}
@@ -278,7 +308,7 @@ func campaignAudit(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			campaigns, err := client.Paginate("/campaigns", nil)
+			campaigns, err := client.List("/campaigns", "/campaigns/query", nil)
 			if err != nil {
 				return err
 			}
@@ -340,16 +370,22 @@ func campaignSetup(ctx *appContext) *cobra.Command {
 			types := []string{"Brand", "Category", "Competitor", "Discovery"}
 			plans := []map[string]any{}
 			for _, typ := range types {
-				plans = append(plans, map[string]any{
-					"name":               strings.TrimSpace(prefix + " " + typ),
-					"adamId":             app.ID,
-					"dailyBudgetAmount":  money(dailyBudget, app.DefaultCurrency),
-					"countriesOrRegions": parseCSV(countries),
-					"status":             "ENABLED",
-					"adChannelType":      "SEARCH",
-					"billingEvent":       "TAPS",
-					"supplySources":      []string{"APPSTORE_SEARCH_RESULTS"},
-				})
+				var plan map[string]any
+				if ctx.v1Mode() {
+					plan = v1CampaignCreateBody(strings.TrimSpace(prefix+" "+typ), app.ID, dailyBudget, parseCSV(countries), ctx.DefaultCurrency())
+				} else {
+					plan = map[string]any{
+						"name":               strings.TrimSpace(prefix + " " + typ),
+						"adamId":             app.ID,
+						"dailyBudgetAmount":  money(dailyBudget, app.DefaultCurrency),
+						"countriesOrRegions": parseCSV(countries),
+						"status":             "ENABLED",
+						"adChannelType":      "SEARCH",
+						"billingEvent":       "TAPS",
+						"supplySources":      []string{"APPSTORE_SEARCH_RESULTS"},
+					}
+				}
+				plans = append(plans, plan)
 			}
 			if !apply {
 				return ctx.Print(map[string]any{"dry_run": true, "campaigns": plans, "hint": "Re-run with --apply to create these campaigns."})
@@ -378,12 +414,14 @@ func campaignSetup(ctx *appContext) *cobra.Command {
 
 func newAdGroupsCommand(ctx *appContext) *cobra.Command {
 	cmd := &cobra.Command{Use: "adgroups", Short: "Manage campaign ad groups"}
-	cmd.AddCommand(campaignChildList(ctx, "list <campaign-id>", "/campaigns/%s/adgroups"))
+	cmd.AddCommand(listCommand(ctx, "list <campaign-id>", "/campaigns/%s/adgroups", "/adgroups/query", func(args []string) []appleads.QueryFilter {
+		return []appleads.QueryFilter{queryFilter("campaignId", "EQUALS", numericID(args[0]))}
+	}))
 	cmd.AddCommand(adGroupCreate(ctx))
 	cmd.AddCommand(adGroupSetBid(ctx))
-	cmd.AddCommand(statusCommand(ctx, "pause <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s", "PAUSED"))
-	cmd.AddCommand(statusCommand(ctx, "enable <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s", "ENABLED"))
-	cmd.AddCommand(deleteCommand(ctx, "delete <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s"))
+	cmd.AddCommand(statusCommand(ctx, "pause <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s", "/adgroups/%s", "PAUSED"))
+	cmd.AddCommand(statusCommand(ctx, "enable <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s", "/adgroups/%s", "ENABLED"))
+	cmd.AddCommand(deleteCommand(ctx, "delete <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s", "/adgroups/%s"))
 	return cmd
 }
 
@@ -397,15 +435,22 @@ func adGroupCreate(ctx *appContext) *cobra.Command {
 		Short: "Create an ad group",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := map[string]any{
-				"name":                   name,
-				"status":                 "ENABLED",
-				"pricingModel":           "CPC",
-				"startTime":              appleTimestamp(time.Now().UTC()),
-				"defaultBidAmount":       money(bid, ctx.DefaultCurrency()),
-				"automatedKeywordsOptIn": searchMatch,
+			var path string
+			var body map[string]any
+			if ctx.v1Mode() {
+				path = "/adgroups"
+				body = v1AdGroupCreateBody(name, args[0], bid, searchMatch, ctx.DefaultCurrency())
+			} else {
+				path = fmt.Sprintf("/campaigns/%s/adgroups", args[0])
+				body = map[string]any{
+					"name":                   name,
+					"status":                 "ENABLED",
+					"pricingModel":           "CPC",
+					"startTime":              appleTimestamp(time.Now().UTC()),
+					"defaultBidAmount":       money(bid, ctx.DefaultCurrency()),
+					"automatedKeywordsOptIn": searchMatch,
+				}
 			}
-			path := fmt.Sprintf("/campaigns/%s/adgroups", args[0])
 			if !apply {
 				return ctx.Print(dryRunPayload("POST", path, body))
 			}
@@ -436,8 +481,15 @@ func adGroupSetBid(ctx *appContext) *cobra.Command {
 		Short: "Set ad group default bid",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := map[string]any{"defaultBidAmount": money(bid, ctx.DefaultCurrency())}
-			path := fmt.Sprintf("/campaigns/%s/adgroups/%s", args[0], args[1])
+			var path string
+			var body map[string]any
+			if ctx.v1Mode() {
+				path = fmt.Sprintf("/adgroups/%s", args[1])
+				body = map[string]any{"bidStrategy": map[string]any{"bid": money(bid, ctx.DefaultCurrency())}}
+			} else {
+				path = fmt.Sprintf("/campaigns/%s/adgroups/%s", args[0], args[1])
+				body = map[string]any{"defaultBidAmount": money(bid, ctx.DefaultCurrency())}
+			}
 			if !apply {
 				return ctx.Print(dryRunPayload("PUT", path, body))
 			}
@@ -460,7 +512,9 @@ func adGroupSetBid(ctx *appContext) *cobra.Command {
 
 func newKeywordsCommand(ctx *appContext) *cobra.Command {
 	cmd := &cobra.Command{Use: "keywords", Short: "Manage targeting and negative keywords"}
-	cmd.AddCommand(campaignAdGroupList(ctx, "list <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s/targetingkeywords"))
+	cmd.AddCommand(listCommand(ctx, "list <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s/targetingkeywords", "/keywords/query", func(args []string) []appleads.QueryFilter {
+		return []appleads.QueryFilter{queryFilter("adGroupId", "EQUALS", numericID(args[1]))}
+	}))
 	cmd.AddCommand(keywordAdd(ctx))
 	cmd.AddCommand(keywordNegativeAdd(ctx))
 	cmd.AddCommand(keywordFind(ctx))
@@ -468,8 +522,10 @@ func newKeywordsCommand(ctx *appContext) *cobra.Command {
 	cmd.AddCommand(keywordSetBid(ctx))
 	cmd.AddCommand(keywordStatusCommand(ctx, "pause <campaign-id> <adgroup-id> <keyword-id>", "PAUSED"))
 	cmd.AddCommand(keywordStatusCommand(ctx, "enable <campaign-id> <adgroup-id> <keyword-id>", "ACTIVE"))
-	cmd.AddCommand(deleteCommand(ctx, "delete <campaign-id> <adgroup-id> <keyword-id>", "/campaigns/%s/adgroups/%s/targetingkeywords/%s"))
-	cmd.AddCommand(campaignChildList(ctx, "list-negatives <campaign-id>", "/campaigns/%s/negativekeywords"))
+	cmd.AddCommand(keywordDelete(ctx))
+	cmd.AddCommand(listCommand(ctx, "list-negatives <campaign-id>", "/campaigns/%s/negativekeywords", "/negative-keywords/query", func(args []string) []appleads.QueryFilter {
+		return []appleads.QueryFilter{queryFilter("campaignId", "EQUALS", numericID(args[0]))}
+	}))
 	cmd.AddCommand(campaignNegativeDelete(ctx))
 	return cmd
 }
@@ -493,14 +549,25 @@ func keywordAdd(ctx *appContext) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				existing, err := client.Paginate(fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords", args[0], args[1]), nil)
+				existing, err := client.List(
+					fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords", args[0], args[1]),
+					"/keywords/query",
+					[]appleads.QueryFilter{queryFilter("adGroupId", "EQUALS", numericID(args[1]))},
+				)
 				if err != nil {
 					return err
 				}
 				items, skipped = filterExistingKeywords(items, existing)
 			}
-			body := items
-			path := fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords/bulk", args[0], args[1])
+			var path string
+			var body any
+			if ctx.v1Mode() {
+				path = "/keywords/bulk-create"
+				body = v1KeywordBulkCreate(args[1], items)
+			} else {
+				path = fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords/bulk", args[0], args[1])
+				body = items
+			}
 			if !apply {
 				payload := dryRunPayload("POST", path, body)
 				if skipExisting {
@@ -544,8 +611,15 @@ func keywordNegativeAdd(ctx *appContext) *cobra.Command {
 			for _, text := range parseCSV(texts) {
 				items = append(items, map[string]any{"text": text, "matchType": strings.ToUpper(matchType)})
 			}
-			body := items
-			path := fmt.Sprintf("/campaigns/%s/negativekeywords/bulk", args[0])
+			var path string
+			var body any
+			if ctx.v1Mode() {
+				path = "/negative-keywords/bulk-create"
+				body = v1NegativeBulkCreate(args[0], items)
+			} else {
+				path = fmt.Sprintf("/campaigns/%s/negativekeywords/bulk", args[0])
+				body = items
+			}
 			if !apply {
 				return ctx.Print(dryRunPayload("POST", path, body))
 			}
@@ -577,20 +651,20 @@ func keywordFind(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			camps, err := client.Paginate("/campaigns", nil)
+			camps, err := client.List("/campaigns", "/campaigns/query", nil)
 			if err != nil {
 				return err
 			}
 			matches := []map[string]any{}
 			for _, camp := range camps {
 				cid := idString(camp["id"])
-				adgroups, err := client.Paginate(fmt.Sprintf("/campaigns/%s/adgroups", cid), nil)
+				adgroups, err := client.List(fmt.Sprintf("/campaigns/%s/adgroups", cid), "/adgroups/query", []appleads.QueryFilter{queryFilter("campaignId", "EQUALS", numericID(cid))})
 				if err != nil {
 					return err
 				}
 				for _, ag := range adgroups {
 					aid := idString(ag["id"])
-					kws, err := client.Paginate(fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords", cid, aid), nil)
+					kws, err := client.List(fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords", cid, aid), "/keywords/query", []appleads.QueryFilter{queryFilter("adGroupId", "EQUALS", numericID(aid))})
 					if err != nil {
 						return err
 					}
@@ -631,8 +705,16 @@ func keywordBidCommand(ctx *appContext, use, short string) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("keyword-id must be numeric: %w", err)
 			}
-			body := []map[string]any{{"id": keywordID, "bidAmount": money(bid, ctx.DefaultCurrency())}}
-			path := fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords/bulk", args[0], args[1])
+			items := []map[string]any{{"id": keywordID, "bidAmount": money(bid, ctx.DefaultCurrency())}}
+			var path string
+			var body any
+			if ctx.v1Mode() {
+				path = "/keywords/bulk-update"
+				body = v1KeywordBulkUpdate(items)
+			} else {
+				path = fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords/bulk", args[0], args[1])
+				body = items
+			}
 			if !apply {
 				return ctx.Print(dryRunPayload("PUT", path, body))
 			}
@@ -663,8 +745,16 @@ func keywordStatusCommand(ctx *appContext, use, status string) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("keyword-id must be numeric: %w", err)
 			}
-			body := []map[string]any{{"id": keywordID, "status": status}}
-			path := fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords/bulk", args[0], args[1])
+			items := []map[string]any{{"id": keywordID, "status": status}}
+			var path string
+			var body any
+			if ctx.v1Mode() {
+				path = "/keywords/bulk-update"
+				body = v1KeywordBulkUpdate(items)
+			} else {
+				path = fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords/bulk", args[0], args[1])
+				body = items
+			}
 			if !apply {
 				return ctx.Print(dryRunPayload("PUT", path, body))
 			}
@@ -673,6 +763,54 @@ func keywordStatusCommand(ctx *appContext, use, status string) *cobra.Command {
 				return err
 			}
 			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPut, Path: path, Body: body})
+			if err != nil {
+				return err
+			}
+			return ctx.Print(resp)
+		},
+	}
+	cmd.Flags().BoolVar(&apply, "apply", false, "execute mutation")
+	return cmd
+}
+
+func keywordDelete(ctx *appContext) *cobra.Command {
+	var apply bool
+	cmd := &cobra.Command{
+		Use:   "delete <campaign-id> <adgroup-id> <keyword-id>",
+		Short: "Delete one targeting keyword",
+		Args:  cobra.ExactArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			keywordID, err := strconv.ParseInt(args[2], 10, 64)
+			if err != nil {
+				return fmt.Errorf("keyword-id must be numeric: %w", err)
+			}
+			var path string
+			var body any
+			if ctx.v1Mode() {
+				path = "/keywords/bulk-delete"
+				body = v1KeywordBulkDelete([]int64{keywordID})
+				if !apply {
+					return ctx.Print(dryRunPayload("POST", path, body))
+				}
+				client, err := ctx.Client()
+				if err != nil {
+					return err
+				}
+				resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: path, Body: body})
+				if err != nil {
+					return err
+				}
+				return ctx.Print(resp)
+			}
+			path = fmt.Sprintf("/campaigns/%s/adgroups/%s/targetingkeywords/%s", args[0], args[1], args[2])
+			if !apply {
+				return ctx.Print(dryRunPayload("DELETE", path, nil))
+			}
+			client, err := ctx.Client()
+			if err != nil {
+				return err
+			}
+			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodDelete, Path: path})
 			if err != nil {
 				return err
 			}
@@ -694,8 +832,15 @@ func campaignNegativeDelete(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("negative-keyword-id must be numeric: %w", err)
 			}
-			body := []int64{keywordID}
-			path := fmt.Sprintf("/campaigns/%s/negativekeywords/delete/bulk", args[0])
+			var path string
+			var body any
+			if ctx.v1Mode() {
+				path = "/negative-keywords/bulk-delete"
+				body = v1KeywordBulkDelete([]int64{keywordID})
+			} else {
+				path = fmt.Sprintf("/campaigns/%s/negativekeywords/delete/bulk", args[0])
+				body = []int64{keywordID}
+			}
 			if !apply {
 				return ctx.Print(dryRunPayload("POST", path, body))
 			}
@@ -736,18 +881,30 @@ func impressionShareReport(ctx *appContext) *cobra.Command {
 	var apply bool
 	cmd := &cobra.Command{
 		Use:   "impression-share <campaign-id>",
-		Short: "Create an async Impression Share custom report; dry-run unless --apply is set",
+		Short: "App impression share report",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := ctx.Client()
+			if err != nil {
+				return err
+			}
 			if start == "" || end == "" {
 				endDate := time.Now()
 				startDate := endDate.AddDate(0, 0, -days)
 				start = startDate.Format("2006-01-02")
 				end = endDate.Format("2006-01-02")
 			}
-			client, err := ctx.Client()
-			if err != nil {
-				return err
+			if isV1(client) {
+				body := map[string]any{
+					"filters":    []appleads.QueryFilter{queryFilter("campaignId", "EQUALS", numericID(args[0]))},
+					"timeRange":  map[string]any{"start": start, "end": end, "timeZone": "ORTZ", "granularity": "DAILY"},
+					"pagination": map[string]any{"offset": 0, "pageSize": 100},
+				}
+				resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: v1ImpressionSharePath, Body: body})
+				if err != nil {
+					return err
+				}
+				return ctx.Print(resp)
 			}
 			campaignResp, err := client.Request(appleads.RequestOptions{Method: http.MethodGet, Path: fmt.Sprintf("/campaigns/%s", args[0])})
 			if err != nil {
@@ -768,7 +925,7 @@ func impressionShareReport(ctx *appContext) *cobra.Command {
 	cmd.Flags().IntVar(&days, "days", 14, "lookback days when start/end are omitted")
 	cmd.Flags().StringVar(&start, "start", "", "start date YYYY-MM-DD")
 	cmd.Flags().StringVar(&end, "end", "", "end date YYYY-MM-DD")
-	cmd.Flags().BoolVar(&apply, "apply", false, "create the async custom report")
+	cmd.Flags().BoolVar(&apply, "apply", false, "create the async custom report (v5 only)")
 	return cmd
 }
 
@@ -779,6 +936,10 @@ func reportCommand(ctx *appContext, use, pathTemplate string) *cobra.Command {
 		Use:   use + optionalArgs(pathTemplate),
 		Short: "Run " + use + " report",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := ctx.Client()
+			if err != nil {
+				return err
+			}
 			path, err := fillPath(pathTemplate, args)
 			if err != nil {
 				return err
@@ -789,10 +950,13 @@ func reportCommand(ctx *appContext, use, pathTemplate string) *cobra.Command {
 				start = startDate.Format("2006-01-02")
 				end = endDate.Format("2006-01-02")
 			}
-			body := buildReportBody(start, end, path)
-			client, err := ctx.Client()
-			if err != nil {
-				return err
+			var body any
+			if isV1(client) {
+				spec := v1ReportSpec(path)
+				path = v1ReportPath(spec)
+				body = v1ReportBody(spec, start, end, "DAILY")
+			} else {
+				body = buildReportBody(start, end, path)
 			}
 			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: path, Body: body})
 			if err != nil {
@@ -888,7 +1052,7 @@ func customReport(ctx *appContext) *cobra.Command {
 	var apply bool
 	cmd := &cobra.Command{
 		Use:   "custom",
-		Short: "Create an async custom report from JSON",
+		Short: "Create an async custom report from JSON (v5 only)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(bodyArg)
 			if err != nil {
@@ -916,8 +1080,30 @@ func customReport(ctx *appContext) *cobra.Command {
 
 func newBudgetCommand(ctx *appContext) *cobra.Command {
 	cmd := &cobra.Command{Use: "budget", Short: "Inspect and create budget orders"}
-	cmd.AddCommand(listEndpoint(ctx, "list", "/budgetorders"), idGet(ctx, "get <budget-order-id>", "/budgetorders/%s", false), budgetStatus(ctx), budgetCreate(ctx))
+	cmd.AddCommand(listCommand(ctx, "list", "/budgetorders", "/shared-budgets/query", nil), budgetGet(ctx), budgetStatus(ctx), budgetCreate(ctx))
 	return cmd
+}
+
+func budgetGet(ctx *appContext) *cobra.Command {
+	return &cobra.Command{
+		Use:  "get <budget-order-id>",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := ctx.Client()
+			if err != nil {
+				return err
+			}
+			path := "/budgetorders/" + args[0]
+			if isV1(client) {
+				path = "/shared-budgets/" + args[0]
+			}
+			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodGet, Path: path})
+			if err != nil {
+				return err
+			}
+			return ctx.Print(resp)
+		},
+	}
 }
 
 func budgetStatus(ctx *appContext) *cobra.Command {
@@ -929,7 +1115,7 @@ func budgetStatus(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			campaigns, err := client.Paginate("/campaigns", nil)
+			campaigns, err := client.List("/campaigns", "/campaigns/query", nil)
 			if err != nil {
 				return err
 			}
@@ -946,15 +1132,36 @@ func budgetCreate(ctx *appContext) *cobra.Command {
 		Use:   "create",
 		Short: "Create a budget order",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := map[string]any{"name": name, "budgetAmount": money(amount, ctx.DefaultCurrency()), "startTime": start, "endTime": end}
+			var path string
+			var body map[string]any
+			if ctx.v1Mode() {
+				adAccountID := int64(0)
+				if client, err := ctx.Client(); err == nil {
+					adAccountID = client.Creds.AdAccountID
+					if adAccountID == 0 {
+						adAccountID = client.Creds.OrgID
+					}
+				}
+				path = "/shared-budgets"
+				body = map[string]any{
+					"name":         name,
+					"startTime":    start,
+					"endTime":      end,
+					"value":        money(amount, ctx.DefaultCurrency()),
+					"adAccountIds": []int64{adAccountID},
+				}
+			} else {
+				path = "/budgetorders"
+				body = map[string]any{"name": name, "budgetAmount": money(amount, ctx.DefaultCurrency()), "startTime": start, "endTime": end}
+			}
 			if !apply {
-				return ctx.Print(dryRunPayload("POST", "/budgetorders", body))
+				return ctx.Print(dryRunPayload("POST", path, body))
 			}
 			client, err := ctx.Client()
 			if err != nil {
 				return err
 			}
-			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: "/budgetorders", Body: body})
+			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: path, Body: body})
 			if err != nil {
 				return err
 			}
@@ -1008,16 +1215,19 @@ func geoSet(ctx *appContext) *cobra.Command {
 		Short: "Set campaign countriesOrRegions",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := campaignUpdatePayload(map[string]any{"countriesOrRegions": parseCSV(countries)})
+			payload := campaignUpdatePayload(map[string]any{"countriesOrRegions": parseCSV(countries)})
+			if ctx.v1Mode() {
+				payload = v1CampaignUpdateBody(map[string]any{"countriesOrRegions": parseCSV(countries)})
+			}
 			path := fmt.Sprintf("/campaigns/%s", args[0])
 			if !apply {
-				return ctx.Print(dryRunPayload("PUT", path, body))
+				return ctx.Print(dryRunPayload("PUT", path, payload))
 			}
 			client, err := ctx.Client()
 			if err != nil {
 				return err
 			}
-			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPut, Path: path, Body: body})
+			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPut, Path: path, Body: payload})
 			if err != nil {
 				return err
 			}
@@ -1032,10 +1242,12 @@ func geoSet(ctx *appContext) *cobra.Command {
 
 func newAdsCommand(ctx *appContext) *cobra.Command {
 	cmd := &cobra.Command{Use: "ads", Short: "Manage ad variations and creative assets"}
-	cmd.AddCommand(campaignAdGroupList(ctx, "list <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s/ads"))
+	cmd.AddCommand(listCommand(ctx, "list <campaign-id> <adgroup-id>", "/campaigns/%s/adgroups/%s/ads", "/ads/query", func(args []string) []appleads.QueryFilter {
+		return []appleads.QueryFilter{queryFilter("adGroupId", "EQUALS", numericID(args[1]))}
+	}))
 	cmd.AddCommand(adCreate(ctx))
-	cmd.AddCommand(deleteCommand(ctx, "delete <campaign-id> <adgroup-id> <ad-id>", "/campaigns/%s/adgroups/%s/ads/%s"))
-	cmd.AddCommand(listEndpoint(ctx, "creatives", "/creatives"))
+	cmd.AddCommand(deleteCommand(ctx, "delete <campaign-id> <adgroup-id> <ad-id>", "/campaigns/%s/adgroups/%s/ads/%s", "/ads/%s"))
+	cmd.AddCommand(listCommand(ctx, "creatives", "/creatives", "/creatives/query", nil))
 	cmd.AddCommand(idGet(ctx, "creative <creative-id>", "/creatives/%s", false))
 	cmd.AddCommand(appProductPages(ctx))
 	cmd.AddCommand(rejections(ctx))
@@ -1055,6 +1267,9 @@ func adCreate(ctx *appContext) *cobra.Command {
 				return err
 			}
 			path := fmt.Sprintf("/campaigns/%s/adgroups/%s/ads", args[0], args[1])
+			if ctx.v1Mode() {
+				path = "/ads"
+			}
 			if !apply {
 				return ctx.Print(dryRunPayload("POST", path, body))
 			}
@@ -1088,6 +1303,13 @@ func appProductPages(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if isV1(client) {
+				items, err := client.Query("/product-pages/query", nil, nil)
+				if err != nil {
+					return err
+				}
+				return ctx.Print(map[string]any{"data": items, "count": len(items), "app_id": app.ID})
+			}
 			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodGet, Path: fmt.Sprintf("/apps/%d/product-pages", app.ID)})
 			if err != nil {
 				return err
@@ -1101,7 +1323,7 @@ func rejections(ctx *appContext) *cobra.Command {
 	var bodyArg string
 	cmd := &cobra.Command{
 		Use:   "rejections",
-		Short: "Find product page rejection reasons",
+		Short: "Find ad creative rejection reasons",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(bodyArg)
 			if err != nil {
@@ -1111,7 +1333,11 @@ func rejections(ctx *appContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: "/product-page-reasons/find", Body: body})
+			path := "/product-page-reasons/find"
+			if isV1(client) {
+				path = "/rejection-reasons/apps/query"
+			}
+			resp, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: path, Body: body})
 			if err != nil {
 				return err
 			}
@@ -1166,18 +1392,47 @@ func simpleGet(ctx *appContext, use, path string, noOrg bool) *cobra.Command {
 	}}
 }
 
-func listEndpoint(ctx *appContext, use, path string) *cobra.Command {
-	return &cobra.Command{Use: use, RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := ctx.Client()
-		if err != nil {
-			return err
+// listCommand builds a list command whose v5 and v1 paths may differ. The
+// filters builder receives the command args so parent ids can be injected for
+// v1 /query requests.
+func listCommand(ctx *appContext, use, v5Path, v1Path string, filters func([]string) []appleads.QueryFilter) *cobra.Command {
+	return &cobra.Command{
+		Use:  use,
+		Args: cobra.ExactArgs(countArgs(use)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := ctx.Client()
+			if err != nil {
+				return err
+			}
+			var items []map[string]any
+			if isV1(client) {
+				var f []appleads.QueryFilter
+				if filters != nil {
+					f = filters(args)
+				}
+				items, err = client.Query(v1Path, f, nil)
+			} else {
+				items, err = client.Paginate(v5Path, nil)
+			}
+			if err != nil {
+				return err
+			}
+			return ctx.Print(map[string]any{"data": items, "count": len(items)})
+		},
+	}
+}
+
+func countArgs(use string) int {
+	count := 0
+	for _, r := range use {
+		if r == '<' {
+			continue
 		}
-		items, err := client.Paginate(path, nil)
-		if err != nil {
-			return err
+		if r == '>' {
+			count++
 		}
-		return ctx.Print(map[string]any{"data": items, "count": len(items)})
-	}}
+	}
+	return count
 }
 
 func idGet(ctx *appContext, use, tmpl string, noOrg bool) *cobra.Command {
@@ -1195,28 +1450,13 @@ func idGet(ctx *appContext, use, tmpl string, noOrg bool) *cobra.Command {
 	}}
 }
 
-func campaignChildList(ctx *appContext, use, tmpl string) *cobra.Command {
-	return &cobra.Command{Use: use, Args: cobra.ExactArgs(strings.Count(tmpl, "%s")), RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := ctx.Client()
-		if err != nil {
-			return err
-		}
-		items, err := client.Paginate(fmt.Sprintf(tmpl, anyArgs(args)...), nil)
-		if err != nil {
-			return err
-		}
-		return ctx.Print(map[string]any{"data": items, "count": len(items)})
-	}}
-}
-
-func campaignAdGroupList(ctx *appContext, use, tmpl string) *cobra.Command {
-	return campaignChildList(ctx, use, tmpl)
-}
-
-func statusCommand(ctx *appContext, use, tmpl, status string) *cobra.Command {
+func statusCommand(ctx *appContext, use, v5Tmpl, v1Tmpl, status string) *cobra.Command {
 	var apply bool
-	cmd := &cobra.Command{Use: use, Args: cobra.ExactArgs(strings.Count(tmpl, "%s")), RunE: func(cmd *cobra.Command, args []string) error {
-		path := fmt.Sprintf(tmpl, anyArgs(args)...)
+	cmd := &cobra.Command{Use: use, Args: cobra.ExactArgs(countArgs(use)), RunE: func(cmd *cobra.Command, args []string) error {
+		path := fmt.Sprintf(v5Tmpl, anyArgs(args)...)
+		if ctx.v1Mode() {
+			path = fmt.Sprintf(v1Tmpl, anyArgs(args)...)
+		}
 		body := map[string]any{"status": status}
 		if !apply {
 			return ctx.Print(dryRunPayload("PUT", path, body))
@@ -1235,10 +1475,13 @@ func statusCommand(ctx *appContext, use, tmpl, status string) *cobra.Command {
 	return cmd
 }
 
-func deleteCommand(ctx *appContext, use, tmpl string) *cobra.Command {
+func deleteCommand(ctx *appContext, use, v5Tmpl, v1Tmpl string) *cobra.Command {
 	var apply bool
-	cmd := &cobra.Command{Use: use, Args: cobra.ExactArgs(strings.Count(tmpl, "%s")), RunE: func(cmd *cobra.Command, args []string) error {
-		path := fmt.Sprintf(tmpl, anyArgs(args)...)
+	cmd := &cobra.Command{Use: use, Args: cobra.ExactArgs(countArgs(use)), RunE: func(cmd *cobra.Command, args []string) error {
+		path := fmt.Sprintf(v5Tmpl, anyArgs(args)...)
+		if ctx.v1Mode() {
+			path = fmt.Sprintf(v1Tmpl, anyArgs(args)...)
+		}
 		if !apply {
 			return ctx.Print(dryRunPayload("DELETE", path, nil))
 		}

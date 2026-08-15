@@ -7,10 +7,12 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/dannolan/apple-ads-cli/internal/config"
@@ -88,6 +90,91 @@ func TestClientPaginateCombinesPages(t *testing.T) {
 	}
 	if len(items) != 2 {
 		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+}
+
+func TestClientV1UsesAdAccountHeaderAndResultEnvelope(t *testing.T) {
+	keyPath := writeTestKey(t)
+	var sawContext string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "test-token", "expires_in": 3600})
+		case "/v1/campaigns/query":
+			if r.Method != http.MethodPost {
+				http.Error(w, "expected POST", http.StatusMethodNotAllowed)
+				return
+			}
+			sawContext = r.Header.Get("X-AP-Context")
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": []any{map[string]any{"id": 1}}, "pagination": map[string]any{"totalCount": 1}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(config.Credentials{OrgID: 999, AdAccountID: 888, APIVersion: "v1", ClientID: "client", TeamID: "team", KeyID: "key", PrivateKeyPath: keyPath})
+	client.BaseURL = server.URL + "/v1"
+	client.TokenURL = server.URL + "/token"
+
+	resp, err := client.Request(RequestOptions{Method: http.MethodPost, Path: "/campaigns/query", Body: map[string]any{"pagination": map[string]any{"offset": 0, "pageSize": 100}}})
+	if err != nil {
+		t.Fatalf("Request() error = %v", err)
+	}
+	if sawContext != "adAccountId=888" {
+		t.Fatalf("expected adAccountId context header, got %q", sawContext)
+	}
+	if payload := client.Payload(resp); payload == nil {
+		t.Fatalf("expected result payload: %#v", resp)
+	}
+
+	items, err := client.Query("/campaigns/query", nil, nil)
+	if err != nil {
+		t.Fatalf("Query() error = %v", err)
+	}
+	if len(items) != 1 || idStringForTest(items[0]["id"]) != "1" {
+		t.Fatalf("unexpected query items: %#v", items)
+	}
+}
+
+func TestClientV1FallsBackToOrgIDContext(t *testing.T) {
+	keyPath := writeTestKey(t)
+	var sawContext string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "test-token", "expires_in": 3600})
+		case "/v1/me":
+			sawContext = r.Header.Get("X-AP-Context")
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"userId": 1}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(config.Credentials{OrgID: 999, APIVersion: "v1", ClientID: "client", TeamID: "team", KeyID: "key", PrivateKeyPath: keyPath})
+	client.BaseURL = server.URL + "/v1"
+	client.TokenURL = server.URL + "/token"
+
+	if _, err := client.Request(RequestOptions{Method: http.MethodGet, Path: "/me"}); err != nil {
+		t.Fatalf("Request() error = %v", err)
+	}
+	if sawContext != "adAccountId=999" {
+		t.Fatalf("expected org id fallback for ad account, got %q", sawContext)
+	}
+}
+
+func idStringForTest(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return strconv.FormatInt(int64(x), 10)
+	case int:
+		return strconv.Itoa(x)
+	default:
+		return fmt.Sprint(x)
 	}
 }
 

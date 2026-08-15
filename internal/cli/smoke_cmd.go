@@ -47,12 +47,20 @@ func newSmokeCommand(ctx *appContext) *cobra.Command {
 				addCheck("config.active_app", false, nil, appErr)
 			} else {
 				addCheck("config.active_app", true, map[string]any{"slug": slug, "app_id": app.ID, "name": app.Name}, nil)
-				eligibility, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: fmt.Sprintf("/apps/%d/eligibilities/find", app.ID), Body: map[string]any{}})
-				addCheck("app.eligibility", err == nil, compactKeys(eligibility), err)
+				if isV1(client) {
+					eligibility, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: "/eligibilities/apps/query", Body: map[string]any{
+						"filters":    []appleads.QueryFilter{queryFilter("adamId", "EQUALS", app.ID)},
+						"pagination": map[string]any{"offset": 0, "pageSize": 20},
+					}})
+					addCheck("app.eligibility", err == nil, compactKeys(eligibility), err)
+				} else {
+					eligibility, err := client.Request(appleads.RequestOptions{Method: http.MethodPost, Path: fmt.Sprintf("/apps/%d/eligibilities/find", app.ID), Body: map[string]any{}})
+					addCheck("app.eligibility", err == nil, compactKeys(eligibility), err)
+				}
 			}
 
 			if includeCampaigns {
-				campaigns, err := client.Paginate("/campaigns", nil)
+				campaigns, err := client.List("/campaigns", "/campaigns/query", nil)
 				addCheck("campaigns.list", err == nil, map[string]any{"count": len(campaigns)}, err)
 			}
 
@@ -69,14 +77,16 @@ func compactKeys(value map[string]any) map[string]any {
 		return nil
 	}
 	out := map[string]any{}
-	if data, ok := value["data"]; ok {
-		switch v := data.(type) {
-		case []any:
-			out["data_count"] = len(v)
-		case map[string]any:
-			out["data_keys"] = keys(v)
-		default:
-			out["has_data"] = true
+	for _, key := range []string{"data", "result"} {
+		if data, ok := value[key]; ok {
+			switch v := data.(type) {
+			case []any:
+				out["data_count"] = len(v)
+			case map[string]any:
+				out["data_keys"] = keys(v)
+			default:
+				out["has_data"] = true
+			}
 		}
 	}
 	if pagination, ok := value["pagination"]; ok {
